@@ -2,7 +2,7 @@ import os
 import telebot
 from openai import OpenAI
 
-bot = telebot.TeleBot(os.getenv("9051150096:AAG8N5NyzW1-q49S8h7B-4AYPWUl8vdMVc4"))
+bot = telebot.TeleBot(os.getenv("TG_TOKEN"))
 
 API_URL = "/".join(["https:/", "models.github.ai", "inference"])
 
