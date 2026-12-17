@@ -1,15 +1,11 @@
 import os
+import requests
 import telebot
-from openai import OpenAI
 
 bot = telebot.TeleBot(os.getenv("TG_TOKEN"))
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
 
-API_URL = "https://" + ".".join(["models", "inference", "ai", "azure", "com"])
-
-client = OpenAI(
-    base_url=API_URL,
-    api_key=os.getenv("GITHUB_TOKEN"),
-)
+API_URL = "https://" + ".".join(["models", "github", "ai"]) + "/inference/chat/completions"
 
 SYSTEM_PROMPT = "Ты — умный ИИ-ассистент в стиле Claude. Отвечай четко, глубоко и по делу. Код пиши полностью."
 history = {}
@@ -28,11 +24,25 @@ def chat(message):
     bot.send_chat_action(cid, 'typing')
 
     try:
-        res = client.chat.completions.create(
-            model="openai/gpt-4o-mini",
-            messages=history[cid][-10:]
+        res = requests.post(
+            API_URL,
+            headers={
+                "Authorization": f"Bearer {GITHUB_TOKEN}",
+                "Content-Type": "application/json"
+            },
+            json={
+                "model": "openai/gpt-4o-mini",
+                "messages": history[cid][-10:]
+            },
+            timeout=30
         )
-        reply = res.choices[0].message.content
+        data = res.json()
+        if res.status_code != 200:
+            err_msg = data.get("error", {}).get("message", res.text)
+            bot.reply_to(message, f"Ошибка API ({res.status_code}): {err_msg}")
+            return
+
+        reply = data["choices"][0]["message"]["content"]
         history[cid].append({"role": "assistant", "content": reply})
         for i in range(0, len(reply), 4096):
             bot.send_message(cid, reply[i:i+4096])
