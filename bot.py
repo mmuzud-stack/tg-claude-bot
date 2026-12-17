@@ -1,52 +1,86 @@
 import os
-import requests
-import telebot
+import logging
+from dotenv import load_dotenv
 
-bot = telebot.TeleBot(os.getenv("TG_TOKEN"))
-GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
+from openai import AsyncOpenAI
+from telegram import Update
+from telegram.constants import ChatAction
+from telegram.ext import (
+    Application, CommandHandler, MessageHandler, filters, ContextTypes
+)
 
-API_URL = "https://" + ".".join(["models", "github", "ai"]) + "/inference/chat/completions"
+load_dotenv()
+logging.basicConfig(level=logging.INFO)
 
-SYSTEM_PROMPT = "Ты — умный ИИ-ассистент в стиле Claude. Отвечай четко, глубоко и по делу. Код пиши полностью."
-history = {}
+TELEGRAM_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
+API_KEY = os.environ["LLM_API_KEY"]
+BASE_URL = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1")
+MODEL = os.getenv("LLM_MODEL", "gpt-4o-mini")
 
-@bot.message_handler(commands=['start', 'clear'])
-def start(message):
-    history[message.chat.id] = [{"role": "system", "content": SYSTEM_PROMPT}]
-    bot.reply_to(message, "Привет! Я на связи. Задавай любой вопрос.")
+client = AsyncOpenAI(api_key=API_KEY, base_url=BASE_URL)
 
-@bot.message_handler(func=lambda m: True)
-def chat(message):
-    cid = message.chat.id
-    if cid not in history:
-        history[cid] = [{"role": "system", "content": SYSTEM_PROMPT}]
-    history[cid].append({"role": "user", "content": message.text})
-    bot.send_chat_action(cid, 'typing')
+SYSTEM_PROMPT = "Ты — дружелюбный и краткий ИИ-ассистент в Telegram. Отвечай по-русски."
+MAX_HISTORY = 20          # сколько сообщений помнить в диалоге
+MAX_TG_LEN = 4000         # лимит Telegram ~4096 символов
+
+# Память диалога: {chat_id: [{"role": ..., "content": ...}, ...]}
+history: dict[int, list[dict]] = {}
+
+def split_message(text: str, limit: int = MAX_TG_LEN) -> list[str]:
+    parts, buf = [], ""
+    for line in text.splitlines(keepends=True):
+        if len(buf) + len(line) > limit:
+            parts.append(buf)
+            buf = line
+        else:
+            buf += line
+    if buf:
+        parts.append(buf)
+    return parts
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    history.pop(update.effective_chat.id, None)
+    await update.message.reply_text(
+        "Привет! Я ИИ-бот. Напиши вопрос — отвечу.\n"
+        "Сбросить диалог: /reset"
+    )
+
+async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    history.pop(update.effective_chat.id, None)
+    await update.message.reply_text("Контекст диалога очищен.")
+
+async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat_id = update.effective_chat.id
+    user_text = update.message.text
+
+    msgs = history.setdefault(chat_id, [])
+    msgs.append({"role": "user", "content": user_text})
+    msgs[:] = msgs[-MAX_HISTORY:]
+
+    await update.message.chat.send_action(ChatAction.TYPING)
 
     try:
-        res = requests.post(
-            API_URL,
-            headers={
-                "Authorization": f"Bearer {GITHUB_TOKEN}",
-                "Content-Type": "application/json"
-            },
-            json={
-                "model": "openai/gpt-4o-mini",
-                "messages": history[cid][-10:]
-            },
-            timeout=30
+        response = await client.chat.completions.create(
+            model=MODEL,
+            messages=[{"role": "system", "content": SYSTEM_PROMPT}] + msgs,
+            temperature=0.7,
         )
-        data = res.json()
-        if res.status_code != 200:
-            err_msg = data.get("error", {}).get("message", res.text)
-            bot.reply_to(message, f"Ошибка API ({res.status_code}): {err_msg}")
-            return
-
-        reply = data["choices"][0]["message"]["content"]
-        history[cid].append({"role": "assistant", "content": reply})
-        for i in range(0, len(reply), 4096):
-            bot.send_message(cid, reply[i:i+4096])
+        answer = response.choices[0].message.content or "…"
     except Exception as e:
-        bot.reply_to(message, f"Ошибка: {e}")
+        logging.exception("LLM error")
+        answer = f"Ошибка запроса: {e}"
 
-bot.infinity_polling()
+    msgs.append({"role": "assistant", "content": answer})
+
+    for chunk in split_message(answer):
+        await update.message.reply_text(chunk)
+
+def main() -> None:
+    app = Application.builder().token(TELEGRAM_TOKEN).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("reset", reset))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message))
+    app.run_polling()
+
+if __name__ == "__main__":
+    main()
