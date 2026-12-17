@@ -4,7 +4,7 @@ from openai import OpenAI
 
 bot = telebot.TeleBot(os.getenv("TG_TOKEN"))
 
-API_URL = "/".join(["https:", "", "https://azure.com"])
+API_URL = "https://" + ".".join(["models", "inference", "ai", "azure", "com"])
 
 client = OpenAI(
     base_url=API_URL,
